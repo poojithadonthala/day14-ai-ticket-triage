@@ -1,0 +1,11 @@
+{
+  "total_tickets": 20,
+  "category_accuracy_percent": 95.0,
+  "structured_output_reliability_percent": 100.0,
+  "manual_fallback_count": 0,
+  "average_latency_ms": 1413.01,
+  "total_prompt_tokens": 5428,
+  "total_completion_tokens": 5013,
+  "total_tokens": 10441,
+  "failed_requests": 0
+}
