@@ -98,6 +98,21 @@ def write_metrics(
         pass
 
 
+def _fallback_result(latency_ms: float = 0, *, pii_masked: bool = True) -> TriageResponse:
+    """Build a manual-triage fallback response and record its metrics."""
+    result = manual_response(latency_ms)
+    result.pii_masked = pii_masked
+    write_metrics(latency_ms, 0, 0, True, result.category, result.priority)
+    return result
+
+
+def _usage_counts(completion) -> tuple[int, int]:
+    usage = completion.usage
+    if not usage:
+        return 0, 0
+    return usage.prompt_tokens, usage.completion_tokens
+
+
 @router.post("/ai/triage", response_model=TriageResponse)
 async def create_ai_triage(
     ticket: TriageRequest,
@@ -110,16 +125,12 @@ async def create_ai_triage(
     api_key = os.getenv("GROQ_API_KEY")
 
     if not api_key:
-        result = manual_response()
-        write_metrics(0, 0, 0, True, result.category, result.priority)
-        return result
+        return _fallback_result()
 
     try:
         prompt = PROMPT_PATH.read_text(encoding="utf-8")
     except OSError:
-        result = manual_response()
-        write_metrics(0, 0, 0, True, result.category, result.priority)
-        return result
+        return _fallback_result()
 
     safe_title, title_masked = mask_pii(ticket.title)
     safe_description, description_masked = mask_pii(ticket.description)
@@ -133,8 +144,6 @@ async def create_ai_triage(
     )
 
     try:
-        last_error = None
-
         for attempt in range(2):
             try:
                 completion = await client.chat.completions.create(
@@ -159,13 +168,7 @@ async def create_ai_triage(
 
                 ai_result = TriageAIOutput.model_validate_json(content)
                 elapsed = (time.perf_counter() - started) * 1000
-
-                prompt_tokens = (
-                    completion.usage.prompt_tokens if completion.usage else 0
-                )
-                completion_tokens = (
-                    completion.usage.completion_tokens if completion.usage else 0
-                )
+                prompt_tokens, completion_tokens = _usage_counts(completion)
 
                 result = TriageResponse(
                     **ai_result.model_dump(),
@@ -182,21 +185,17 @@ async def create_ai_triage(
                 )
                 return result
 
-            except (ValueError, ValidationError) as exc:
-                last_error = exc
+            except (ValueError, ValidationError):
+                # Malformed/invalid model output should not be retried.
                 break
-            except Exception as exc:
-                last_error = exc
+            except Exception:
+                # Transient provider/network errors get one retry.
                 if attempt == 0:
                     await asyncio.sleep(0.5)
 
         # Do not expose provider errors or ticket contents to the client.
-        _ = last_error
         elapsed = (time.perf_counter() - started) * 1000
-        result = manual_response(elapsed)
-        result.pii_masked = pii_was_masked
-        write_metrics(elapsed, 0, 0, True, result.category, result.priority)
-        return result
+        return _fallback_result(elapsed, pii_masked=pii_was_masked)
 
     finally:
         await client.close()
