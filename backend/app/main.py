@@ -396,3 +396,10 @@ async def chat(
 
 from app.triage import router as triage_router
 app.include_router(triage_router)
+
+from app.async_tickets import router as async_tickets_router
+app.include_router(async_tickets_router)
+
+from app.similar_tickets import router as similar_tickets_router
+app.include_router(similar_tickets_router)
+

@@ -1,4 +1,5 @@
-﻿import { useState } from "react";
+﻿
+import { useState } from "react";
 import type { FormEvent } from "react";
 import {
   API_BASE_URL,
@@ -38,6 +39,13 @@ type Suggestion = {
   pii_masked: boolean;
 };
 
+type SimilarTicket = {
+  id: number;
+  title: string;
+  category: string;
+  similarity_score: number;
+};
+
 type Props = {
   onCreate: (input: TicketCreateInput) => Promise<void>;
 };
@@ -47,6 +55,9 @@ export default function TicketForm({ onCreate }: Props) {
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [suggestedReply, setSuggestedReply] = useState("");
   const [suggesting, setSuggesting] = useState(false);
+  const [similarLoading, setSimilarLoading] = useState(false);
+  const [similarTickets, setSimilarTickets] = useState<SimilarTicket[]>([]);
+  const [similarError, setSimilarError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
   const [message, setMessage] = useState("");
@@ -58,6 +69,56 @@ export default function TicketForm({ onCreate }: Props) {
     setValues((current) => ({ ...current, [field]: value }));
   }
 
+  async function findSimilarTickets() {
+    if (!values.title.trim()) {
+      setSimilarError("Enter a ticket title first.");
+      return;
+    }
+
+    const token = getAuthToken();
+    if (!token) {
+      setSimilarError("Please log in first.");
+      return;
+    }
+
+    setSimilarLoading(true);
+    setSimilarError("");
+    setSimilarTickets([]);
+
+    try {
+      const params = new URLSearchParams({
+        title: values.title.trim(),
+        description: values.description.trim(),
+      });
+
+      const response = await fetch(
+        `${API_BASE_URL}/similar-tickets?${params}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          typeof data.detail === "string"
+            ? data.detail
+            : "Similar-ticket search failed.",
+        );
+      }
+
+      setSimilarTickets(data.suggestions ?? []);
+      if (!data.suggestions?.length) {
+        setSimilarError("No resolved tickets found yet.");
+      }
+    } catch (error) {
+      setSimilarError(getErrorMessage(error));
+    } finally {
+      setSimilarLoading(false);
+    }
+  }
+
   async function getSuggestion() {
     if (!values.title.trim()) {
       setFormError("Enter a ticket title before requesting an AI suggestion.");
@@ -65,7 +126,6 @@ export default function TicketForm({ onCreate }: Props) {
     }
 
     const token = getAuthToken();
-
     if (!token) {
       setFormError("Please log in before requesting AI triage.");
       return;
@@ -93,16 +153,14 @@ export default function TicketForm({ onCreate }: Props) {
       const data = await response.json();
 
       if (!response.ok) {
-        const detail =
+        throw new Error(
           typeof data.detail === "string"
             ? data.detail
-            : "AI triage request failed.";
-
-        throw new Error(detail);
+            : "AI triage request failed.",
+        );
       }
 
       const result = data as Suggestion;
-
       setSuggestion(result);
       setSuggestedReply(result.suggested_reply);
 
@@ -165,6 +223,8 @@ export default function TicketForm({ onCreate }: Props) {
       setValues(INITIAL);
       setSuggestion(null);
       setSuggestedReply("");
+      setSimilarTickets([]);
+      setSimilarError("");
     } catch (error) {
       setFormError(getErrorMessage(error));
     } finally {
@@ -210,7 +270,32 @@ export default function TicketForm({ onCreate }: Props) {
         >
           {suggesting ? "Analyzing..." : "✨ Suggest category & priority with AI"}
         </button>
+
+        <button
+          className="button button--ghost"
+          type="button"
+          onClick={findSimilarTickets}
+          disabled={similarLoading || submitting}
+        >
+          {similarLoading ? "Searching..." : "🔎 Find similar resolved tickets"}
+        </button>
       </div>
+
+      {(similarTickets.length > 0 || similarError) && (
+        <section className="field field--full" aria-live="polite">
+          <h3>Similar Resolved Tickets</h3>
+          {similarError && <p className="field__hint">{similarError}</p>}
+          {similarTickets.map((ticket) => (
+            <div key={ticket.id} className="field__hint">
+              <strong>{ticket.title}</strong>
+              <p>
+                Category: {ticket.category} | Similarity:{" "}
+                {(ticket.similarity_score * 100).toFixed(1)}%
+              </p>
+            </div>
+          ))}
+        </section>
+      )}
 
       {suggestion && (
         <>
@@ -239,9 +324,9 @@ export default function TicketForm({ onCreate }: Props) {
           </div>
 
           <p className="field__hint">
-            Response time: {suggestion.latency_ms.toFixed(0)} ms |{" "}
-            Tokens: {suggestion.prompt_tokens + suggestion.completion_tokens}{" "}
-            | PII masked: {suggestion.pii_masked ? "Yes" : "No"}
+            Response time: {suggestion.latency_ms.toFixed(0)} ms | Tokens:{" "}
+            {suggestion.prompt_tokens + suggestion.completion_tokens} | PII
+            masked: {suggestion.pii_masked ? "Yes" : "No"}
           </p>
         </>
       )}

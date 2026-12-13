@@ -27,3 +27,10 @@ logs/
 .idea/
 .DS_Store
 Thumbs.db
+
+# ChromaDB runtime data
+backend/data/chroma/
+
+# Playwright generated output
+frontend/playwright-report/
+frontend/test-results/
