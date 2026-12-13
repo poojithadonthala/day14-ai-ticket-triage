@@ -1,5 +1,5 @@
-﻿import { expect, test } from '@playwright/test';
-import { createTestUser, loginViaUi } from './helpers';
+import { expect, test } from '@playwright/test';
+import { createTestUser } from './helpers';
 
 test.describe('Login flow', () => {
   test('logs in a valid user and shows the ticket dashboard', async ({ page, request }) => {
@@ -28,3 +28,4 @@ test.describe('Login flow', () => {
     await expect(page.getByRole('heading', { name: 'Welcome Back' })).toBeVisible();
   });
 });
+

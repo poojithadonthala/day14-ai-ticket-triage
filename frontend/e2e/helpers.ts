@@ -1,4 +1,4 @@
-﻿import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Page } from '@playwright/test';
 
 const API_BASE = 'http://127.0.0.1:8001';
 const PASSWORD = 'StrongPass123!';
@@ -48,3 +48,4 @@ export async function deleteTicketViaApi(
     headers: { Authorization: `Bearer ${access_token}` },
   });
 }
+
