@@ -113,7 +113,7 @@ def main():
         started = time.perf_counter()
 
         try:
-            status, result = request_json(
+            _status, result = request_json(
                 f"{BASE_URL}/ai/triage",
                 data={"title": title, "description": description},
                 headers={

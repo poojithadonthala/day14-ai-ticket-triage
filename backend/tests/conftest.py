@@ -1,3 +1,9 @@
+import os
+
+# Keep the default OTLP exporter out of the test process. The observability
+# tests register their own in-memory tracer provider.
+os.environ["OTEL_SDK_DISABLED"] = "true"
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine

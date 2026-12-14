@@ -86,7 +86,7 @@ def test_employee_can_manage_comments_on_own_ticket(client):
 
 
 def test_employee_cannot_access_another_users_ticket_or_comments(client):
-    alex = register(client, "alex@example.test", "Alex")
+    register(client, "alex@example.test", "Alex")
     alex_headers = login(client, "alex@example.test")
     ticket = create_ticket(client, alex_headers)
 

@@ -1,5 +1,5 @@
 ﻿from app.database import SessionLocal
-from app.models import User, Ticket, TicketStatus, TicketPriority
+from app.models import Ticket, TicketPriority, TicketStatus, User
 
 samples = [
     ("Email login failure", "User cannot sign in because the email login returns invalid credentials.", "Access"),

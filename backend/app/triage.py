@@ -1,21 +1,26 @@
 ﻿import asyncio
 import json
+import logging
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends
 from openai import AsyncOpenAI
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 from pydantic import BaseModel, Field, ValidationError
 
 from app.auth import get_current_user
 from app.models import User
-
+from app.observability import log_event
 
 router = APIRouter(tags=["AI Triage"])
+
+tracer = trace.get_tracer("ai-ticket-triage-api.triage")
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "triage_prompt.txt"
 LOG_PATH = Path(__file__).resolve().parent.parent / "logs" / "triage_metrics.jsonl"
@@ -80,7 +85,7 @@ def write_metrics(
     priority: str,
 ) -> None:
     record = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "latency_ms": round(latency_ms, 2),
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
@@ -143,24 +148,82 @@ async def create_ai_triage(
         max_retries=0,
     )
 
+    log_event("triage.started", model=MODEL)
+
     try:
         for attempt in range(2):
+            llm_started = time.perf_counter()
             try:
-                completion = await client.chat.completions.create(
-                    model=MODEL,
-                    messages=[
-                        {"role": "system", "content": prompt},
-                        {
-                            "role": "user",
-                            "content": (
-                                f"Ticket title: {safe_title}\n"
-                                f"Ticket description: {safe_description}"
-                            ),
-                        },
-                    ],
-                    response_format={"type": "json_object"},
-                    temperature=0.2,
-                )
+                with tracer.start_as_current_span(
+                    "groq.llm.call",
+                    record_exception=False,
+                    set_status_on_exception=False,
+                ) as span:
+                    span.set_attribute("gen_ai.system", "groq")
+                    span.set_attribute("gen_ai.request.model", MODEL)
+
+                    try:
+                        completion = await client.chat.completions.create(
+                            model=MODEL,
+                            messages=[
+                                {"role": "system", "content": prompt},
+                                {
+                                    "role": "user",
+                                    "content": (
+                                        f"Ticket title: {safe_title}\n"
+                                        f"Ticket description: {safe_description}"
+                                    ),
+                                },
+                            ],
+                            response_format={"type": "json_object"},
+                            temperature=0.2,
+                        )
+                    except Exception as exc:
+                        llm_latency_ms = round(
+                            (time.perf_counter() - llm_started) * 1000, 2
+                        )
+                        error_type = type(exc).__name__
+                        span.set_attribute("llm.latency_ms", llm_latency_ms)
+                        span.set_attribute("error.type", error_type)
+                        span.set_status(Status(StatusCode.ERROR))
+                        log_event(
+                            "llm.failed",
+                            severity=logging.ERROR,
+                            model=MODEL,
+                            attempt=attempt + 1,
+                            error_type=error_type,
+                            latency_ms=llm_latency_ms,
+                        )
+                        raise
+
+                    llm_latency_ms = round(
+                        (time.perf_counter() - llm_started) * 1000, 2
+                    )
+                    span.set_attribute("llm.latency_ms", llm_latency_ms)
+
+                    usage = getattr(completion, "usage", None)
+                    token_fields = {}
+                    if usage is not None:
+                        prompt_tokens = getattr(usage, "prompt_tokens", None)
+                        completion_tokens = getattr(usage, "completion_tokens", None)
+                        if prompt_tokens is not None:
+                            span.set_attribute(
+                                "gen_ai.usage.input_tokens", prompt_tokens
+                            )
+                            token_fields["prompt_tokens"] = prompt_tokens
+                        if completion_tokens is not None:
+                            span.set_attribute(
+                                "gen_ai.usage.output_tokens", completion_tokens
+                            )
+                            token_fields["completion_tokens"] = completion_tokens
+
+                    span.set_status(Status(StatusCode.OK))
+                    log_event(
+                        "llm.completed",
+                        model=MODEL,
+                        latency_ms=llm_latency_ms,
+                        **token_fields,
+                    )
 
                 content = completion.choices[0].message.content
                 if not content:

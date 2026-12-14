@@ -51,7 +51,7 @@ def find_similar_tickets(
         where={"user_id": str(current_user.id)},
         include=["documents"],
     )
-    existing_docs = dict(zip(existing["ids"], existing["documents"]))
+    existing_docs = dict(zip(existing["ids"], existing["documents"], strict=False))
 
     active_ids = set()
 
@@ -98,6 +98,7 @@ def find_similar_tickets(
     for metadata, distance in zip(
         results["metadatas"][0],
         results["distances"][0],
+        strict=False,
     ):
         suggestions.append({
             "id": metadata["ticket_id"],

@@ -1,4 +1,4 @@
-﻿
+
 import { useState } from "react";
 import type { FormEvent } from "react";
 import {
@@ -205,7 +205,7 @@ export default function TicketForm({ onCreate }: Props) {
 
       if (suggestion) {
         try {
-          await fetch("http://localhost:3001/api/suggestions/log", {
+          await fetch("/api/suggestions/log", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -268,7 +268,7 @@ export default function TicketForm({ onCreate }: Props) {
           onClick={getSuggestion}
           disabled={suggesting || submitting}
         >
-          {suggesting ? "Analyzing..." : "✨ Suggest category & priority with AI"}
+          {suggesting ? "Analyzing..." : "? Suggest category & priority with AI"}
         </button>
 
         <button
@@ -277,7 +277,7 @@ export default function TicketForm({ onCreate }: Props) {
           onClick={findSimilarTickets}
           disabled={similarLoading || submitting}
         >
-          {similarLoading ? "Searching..." : "🔎 Find similar resolved tickets"}
+          {similarLoading ? "Searching..." : "?? Find similar resolved tickets"}
         </button>
       </div>
 

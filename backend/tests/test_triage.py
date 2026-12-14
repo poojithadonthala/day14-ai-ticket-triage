@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import app.triage as triage
+from app import triage
 
 
 def register(client, email="triage@example.test", name="Triage User"):

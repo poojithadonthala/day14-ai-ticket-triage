@@ -10,7 +10,7 @@ import type {
   User,
 } from "../types/tickets";
 
-export const API_BASE_URL = "http://127.0.0.1:8002";
+export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8002";
 
 const TOKEN_KEY = "ticket_access_token";
 
@@ -206,4 +206,3 @@ export function getErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   return "Unable to connect to the API.";
 }
-
