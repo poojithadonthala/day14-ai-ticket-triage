@@ -1,21 +1,26 @@
 ﻿import asyncio
 import json
+import logging
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends
 from openai import AsyncOpenAI
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 from pydantic import BaseModel, Field, ValidationError
 
 from app.auth import get_current_user
 from app.models import User
-
+from app.observability import log_event
 
 router = APIRouter(tags=["AI Triage"])
+
+tracer = trace.get_tracer("ai-ticket-triage-api.triage")
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "triage_prompt.txt"
 LOG_PATH = Path(__file__).resolve().parent.parent / "logs" / "triage_metrics.jsonl"
@@ -80,7 +85,7 @@ def write_metrics(
     priority: str,
 ) -> None:
     record = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "latency_ms": round(latency_ms, 2),
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
@@ -98,6 +103,21 @@ def write_metrics(
         pass
 
 
+def _fallback_result(latency_ms: float = 0, *, pii_masked: bool = True) -> TriageResponse:
+    """Build a manual-triage fallback response and record its metrics."""
+    result = manual_response(latency_ms)
+    result.pii_masked = pii_masked
+    write_metrics(latency_ms, 0, 0, True, result.category, result.priority)
+    return result
+
+
+def _usage_counts(completion) -> tuple[int, int]:
+    usage = completion.usage
+    if not usage:
+        return 0, 0
+    return usage.prompt_tokens, usage.completion_tokens
+
+
 @router.post("/ai/triage", response_model=TriageResponse)
 async def create_ai_triage(
     ticket: TriageRequest,
@@ -110,16 +130,12 @@ async def create_ai_triage(
     api_key = os.getenv("GROQ_API_KEY")
 
     if not api_key:
-        result = manual_response()
-        write_metrics(0, 0, 0, True, result.category, result.priority)
-        return result
+        return _fallback_result()
 
     try:
         prompt = PROMPT_PATH.read_text(encoding="utf-8")
     except OSError:
-        result = manual_response()
-        write_metrics(0, 0, 0, True, result.category, result.priority)
-        return result
+        return _fallback_result()
 
     safe_title, title_masked = mask_pii(ticket.title)
     safe_description, description_masked = mask_pii(ticket.description)
@@ -132,26 +148,82 @@ async def create_ai_triage(
         max_retries=0,
     )
 
-    try:
-        last_error = None
+    log_event("triage.started", model=MODEL)
 
+    try:
         for attempt in range(2):
+            llm_started = time.perf_counter()
             try:
-                completion = await client.chat.completions.create(
-                    model=MODEL,
-                    messages=[
-                        {"role": "system", "content": prompt},
-                        {
-                            "role": "user",
-                            "content": (
-                                f"Ticket title: {safe_title}\n"
-                                f"Ticket description: {safe_description}"
-                            ),
-                        },
-                    ],
-                    response_format={"type": "json_object"},
-                    temperature=0.2,
-                )
+                with tracer.start_as_current_span(
+                    "groq.llm.call",
+                    record_exception=False,
+                    set_status_on_exception=False,
+                ) as span:
+                    span.set_attribute("gen_ai.system", "groq")
+                    span.set_attribute("gen_ai.request.model", MODEL)
+
+                    try:
+                        completion = await client.chat.completions.create(
+                            model=MODEL,
+                            messages=[
+                                {"role": "system", "content": prompt},
+                                {
+                                    "role": "user",
+                                    "content": (
+                                        f"Ticket title: {safe_title}\n"
+                                        f"Ticket description: {safe_description}"
+                                    ),
+                                },
+                            ],
+                            response_format={"type": "json_object"},
+                            temperature=0.2,
+                        )
+                    except Exception as exc:
+                        llm_latency_ms = round(
+                            (time.perf_counter() - llm_started) * 1000, 2
+                        )
+                        error_type = type(exc).__name__
+                        span.set_attribute("llm.latency_ms", llm_latency_ms)
+                        span.set_attribute("error.type", error_type)
+                        span.set_status(Status(StatusCode.ERROR))
+                        log_event(
+                            "llm.failed",
+                            severity=logging.ERROR,
+                            model=MODEL,
+                            attempt=attempt + 1,
+                            error_type=error_type,
+                            latency_ms=llm_latency_ms,
+                        )
+                        raise
+
+                    llm_latency_ms = round(
+                        (time.perf_counter() - llm_started) * 1000, 2
+                    )
+                    span.set_attribute("llm.latency_ms", llm_latency_ms)
+
+                    usage = getattr(completion, "usage", None)
+                    token_fields = {}
+                    if usage is not None:
+                        prompt_tokens = getattr(usage, "prompt_tokens", None)
+                        completion_tokens = getattr(usage, "completion_tokens", None)
+                        if prompt_tokens is not None:
+                            span.set_attribute(
+                                "gen_ai.usage.input_tokens", prompt_tokens
+                            )
+                            token_fields["prompt_tokens"] = prompt_tokens
+                        if completion_tokens is not None:
+                            span.set_attribute(
+                                "gen_ai.usage.output_tokens", completion_tokens
+                            )
+                            token_fields["completion_tokens"] = completion_tokens
+
+                    span.set_status(Status(StatusCode.OK))
+                    log_event(
+                        "llm.completed",
+                        model=MODEL,
+                        latency_ms=llm_latency_ms,
+                        **token_fields,
+                    )
 
                 content = completion.choices[0].message.content
                 if not content:
@@ -159,13 +231,7 @@ async def create_ai_triage(
 
                 ai_result = TriageAIOutput.model_validate_json(content)
                 elapsed = (time.perf_counter() - started) * 1000
-
-                prompt_tokens = (
-                    completion.usage.prompt_tokens if completion.usage else 0
-                )
-                completion_tokens = (
-                    completion.usage.completion_tokens if completion.usage else 0
-                )
+                prompt_tokens, completion_tokens = _usage_counts(completion)
 
                 result = TriageResponse(
                     **ai_result.model_dump(),
@@ -182,21 +248,17 @@ async def create_ai_triage(
                 )
                 return result
 
-            except (ValueError, ValidationError) as exc:
-                last_error = exc
+            except (ValueError, ValidationError):
+                # Malformed/invalid model output should not be retried.
                 break
-            except Exception as exc:
-                last_error = exc
+            except Exception:
+                # Transient provider/network errors get one retry.
                 if attempt == 0:
                     await asyncio.sleep(0.5)
 
         # Do not expose provider errors or ticket contents to the client.
-        _ = last_error
         elapsed = (time.perf_counter() - started) * 1000
-        result = manual_response(elapsed)
-        result.pii_masked = pii_was_masked
-        write_metrics(elapsed, 0, 0, True, result.category, result.priority)
-        return result
+        return _fallback_result(elapsed, pii_masked=pii_was_masked)
 
     finally:
         await client.close()

@@ -476,3 +476,117 @@ The 20-ticket evaluation achieved:
 The implementation also includes JWT authentication, PII masking, timeout and retry handling, a manual fallback response, frontend integration, and token/latency measurement.
 
 The evaluation results support the effectiveness of the implemented triage workflow on the tested synthetic dataset. Further failure-path and privacy testing is required before treating it as production-ready.
+
+## 20. Day 18 (FS10) Deployment and Observability Addendum
+
+This addendum documents the Docker Compose deployment, CI, and observability work added after the original Day 14 lab. The Day 14 application behavior, evaluation results, and data model remain unchanged.
+
+### Architecture (Docker Compose)
+
+```text
+Browser
+  |
+  +--> http://localhost:8080  (Nginx / React frontend container: web)
+          |
+          +--> /api/*  ------------------------------> ai-service (Node/Express, :3001)
+          |                                              - /api/health
+          |                                              - /api/suggestions
+          |                                              - /api/suggestions/log (JSONL)
+          |                                              - /api/chat (streaming)
+          |
+          +--> /health, /docs, /token, /tickets, /ai/*, /chat, ...
+          |        ----------------------------------> api (FastAPI, :8000)
+          |                                              - JWT auth + ticket APIs
+          |                                              - /ai/triage (Groq, PII masking, fallback)
+          |                                              - OpenTelemetry spans + JSON logs
+          |                                              - triage metrics JSONL (LOG_PATH)
+          |                                              |
+          |                                              +--> PostgreSQL (db, :5432, internal)
+          |                                              |      volume: postgres_data
+          |                                              |
+          |                                              +--> Jaeger OTLP gRPC (jaeger:4317)
+          |
+          +--> static SPA assets
+
+Jaeger UI: http://localhost:16686 (receives OTLP traces from api)
+```
+
+### Compose Services / URLs
+
+| Service | URL / Port | Purpose |
+|---|---|---|
+| `web` (frontend + Nginx proxy) | http://localhost:8080 | UI entry point; proxies API and AI-service routes |
+| `api` (FastAPI) | internal `:8000` (proxied via `web`) | Ticket API, auth, `/ai/triage`, `/chat` |
+| `ai-service` (Node) | internal `:3001` (proxied via `web` as `/api/*`) | AI suggestions/chat logging service |
+| `db` (PostgreSQL 16) | internal `:5432` | Persistent ticket DB (`postgres_data` volume) |
+| `jaeger` | http://localhost:16686 (UI), `localhost:4317` (OTLP gRPC) | Trace collection and inspection |
+
+Health checks:
+- Frontend proxy -> API: `http://localhost:8080/health`
+- Frontend proxy -> AI service: `http://localhost:8080/api/health`
+- Jaeger UI: `http://localhost:16686`
+
+### Startup (Docker)
+
+```powershell
+# from repo root
+Copy-Item .env.example .env            # local only; do not commit
+Copy-Item backend/.env.example backend/.env  # local only; do not overwrite existing real env
+docker compose up --build -d
+docker compose ps
+```
+
+See `docs/RUNBOOK.md` for full startup/health/logs/restart/troubleshooting/safe-shutdown instructions.
+
+### CI (GitHub Actions)
+
+Workflow: `.github/workflows/ci.yml`
+
+Triggers:
+- `push` to `main`
+- `pull_request` to `main`
+
+Jobs:
+- **Frontend Lint and Build**: `npm ci`, `npm run lint`, `npm run build` (`frontend/`)
+- **Backend Lint and Tests**: install deps + Ruff, run `ruff check .`, run `python -m pytest` (`backend/`)
+- **AI Service Typecheck**: `npm ci`, `npm run typecheck` (`ai-service/`)
+- **Docker Builds**: builds Docker images for `backend`, `ai-service`, and `frontend` after checks pass
+
+CI uses placeholder secrets only (for example `ci-placeholder-groq-key`, `ci-test-secret-key-not-for-production`) and does not require real provider credentials.
+
+### Observability
+
+#### Traces / Logs (OpenTelemetry + Jaeger)
+- Backend tracing/logging setup: `backend/app/observability.py`
+- LLM span instrumentation: `backend/app/triage.py` (`groq.llm.call`)
+- Runbook/details: `docs/DAY18_OPENTELEMETRY.md`
+- Jaeger UI: http://localhost:16686 (service `ai-ticket-triage-api`)
+
+#### Daily triage metrics report (JSONL)
+- Metrics source: `backend/app/triage.py` appends JSONL records to `LOG_PATH`.
+- Default `LOG_PATH`: `backend/logs/triage_metrics.jsonl` (inside backend working directory/container filesystem).
+- Report script: `backend/scripts/daily_triage_report.py`
+
+Example:
+
+```powershell
+python backend/scripts/daily_triage_report.py --date 2026-12-14
+python backend/scripts/daily_triage_report.py --date 2026-12-14 --log-path path\to\triage_metrics.jsonl
+```
+
+The report summarizes request count, errors/fallbacks (`manual_triage=true`), average latency, input/output/total tokens, and **estimated** daily LLM cost.
+
+Cost estimate configuration (optional, no provider pricing hardcoded):
+- `TRIAGE_INPUT_COST_PER_MILLION_USD`
+- `TRIAGE_OUTPUT_COST_PER_MILLION_USD`
+
+If these env vars are not set, the script reports token/latency/request metrics and marks cost as unavailable (estimate not configured).
+
+### Secrets and Security Notes
+
+- Do not commit `.env` files or real API keys/passwords.
+- `.env.example` files contain placeholders only.
+- Compose loads backend runtime config from `backend/.env` (`env_file`) and also uses root `.env` values for Compose interpolation.
+- Existing PostgreSQL volume is `postgres_data` (named volume). **Do not run `docker compose down -v`** because it removes volumes and can delete data.
+- The Compose file currently wires `POSTGRES_PASSWORD` into both the `db` container and the API `DATABASE_URL` default. Changing this password for an existing database volume requires a coordinated PostgreSQL credential migration; do not rotate it casually.
+- Remaining limitation: secrets are still provided via local env files / environment variables (no secret manager/Vault integration), and the triage JSONL log is stored on the container filesystem by default (not a durable external observability backend).

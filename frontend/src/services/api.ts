@@ -1,4 +1,4 @@
-﻿import type {
+import type {
   ApiErrorDetail,
   Comment,
   CommentCreateInput,
@@ -10,7 +10,7 @@
   User,
 } from "../types/tickets";
 
-export const API_BASE_URL = "http://127.0.0.1:8001";
+export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8002";
 
 const TOKEN_KEY = "ticket_access_token";
 

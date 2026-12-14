@@ -1,7 +1,7 @@
 """Add employee and agent roles to users."""
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0003_user_role"
 down_revision = "0002_user_password_hash"

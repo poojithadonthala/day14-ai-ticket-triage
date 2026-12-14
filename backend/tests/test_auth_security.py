@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 
@@ -84,7 +84,7 @@ def test_tampered_and_expired_jwts_are_rejected(client):
     expired_token = jwt.encode(
         {
             "sub": str(user_id),
-            "exp": datetime.now(timezone.utc) - timedelta(minutes=1),
+            "exp": datetime.now(UTC) - timedelta(minutes=1),
         },
         SECRET_KEY,
         algorithm="HS256",

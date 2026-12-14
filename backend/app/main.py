@@ -3,16 +3,16 @@ import os
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel
-from fastapi.responses import StreamingResponse
-
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.async_tickets import router as async_tickets_router
 from app.auth import (
     create_access_token,
     get_current_user,
@@ -22,6 +22,7 @@ from app.auth import (
 from app.database import get_db
 from app.errors import ConflictError, ResourceNotFound, install_error_handlers
 from app.models import Comment, Ticket, TicketPriority, TicketStatus, User, UserRole
+from app.observability import configure_logging, configure_tracing
 from app.rate_limit import login_rate_limiter
 from app.schemas import (
     CommentCreate,
@@ -33,6 +34,10 @@ from app.schemas import (
     UserCreate,
     UserRead,
 )
+from app.similar_tickets import router as similar_tickets_router
+from app.triage import router as triage_router
+
+configure_logging()
 
 app = FastAPI(
     title="Ticket Management API",
@@ -49,6 +54,7 @@ app.add_middleware(
 )
 
 install_error_handlers(app)
+configure_tracing(app)
 
 
 @app.get("/health", tags=["system"])
@@ -70,9 +76,9 @@ def register_user(payload: UserCreate, db: Session = Depends(get_db)):
 
     try:
         db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise ConflictError("A user with this email already exists.")
+        raise ConflictError("A user with this email already exists.") from exc
 
     db.refresh(user)
     return user
@@ -346,12 +352,12 @@ async def chat(
 
     try:
         response = await client.send(request, stream=True)
-    except httpx.HTTPError:
+    except httpx.HTTPError as exc:
         await client.aclose()
         raise HTTPException(
             status_code=502,
             detail="Unable to connect to the AI provider.",
-        )
+        ) from exc
 
     if response.status_code != 200:
         await response.aread()
@@ -393,6 +399,7 @@ async def chat(
     )
 
 
-
-from app.triage import router as triage_router
 app.include_router(triage_router)
+app.include_router(async_tickets_router)
+app.include_router(similar_tickets_router)
+
